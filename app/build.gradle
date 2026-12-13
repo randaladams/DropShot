@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.dropshot.game'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.dropshot.game'
+        minSdk 22          // Fire OS 5 and newer (your Fire OS 6 stick is API 25)
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Debug signing so the release APK can be sideloaded without making a keystore.
+            signingConfig signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
