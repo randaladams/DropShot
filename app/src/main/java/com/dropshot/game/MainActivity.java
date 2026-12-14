@@ -2,6 +2,7 @@ package com.dropshot.game;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -64,13 +65,21 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_BACK:
             case KeyEvent.KEYCODE_BUTTON_B:
                 key = "back"; break;
+            case KeyEvent.KEYCODE_DPAD_UP:    key = "up"; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:  key = "down"; break;
+            case KeyEvent.KEYCODE_DPAD_LEFT:  key = "left"; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: key = "right"; break;
         }
         if (key == null) return super.dispatchKeyEvent(e);
 
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
             final boolean isBack = key.equals("back");
+            // Wall-clock time when Android received the press. The game compares it with
+            // Date.now() to measure exactly how late the press reached it, and rewinds the swing.
+            long pressedAt = System.currentTimeMillis()
+                    - (SystemClock.uptimeMillis() - e.getEventTime());
             web.evaluateJavascript(
-                    "(window.fireRemote ? window.fireRemote('" + key + "') : false)",
+                    "(window.fireRemote ? window.fireRemote('" + key + "'," + pressedAt + ") : false)",
                     new ValueCallback<String>() {
                         @Override public void onReceiveValue(String handled) {
                             // On the title screen or pause screen, Back leaves the app.

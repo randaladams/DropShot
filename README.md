@@ -11,6 +11,8 @@ The game itself is `app/src/main/assets/index.html`. The rest of this folder is 
 | Select (centre of the ring) or Play/Pause | Start, cut the rope, resume |
 | Back | Pause; on the pause or title screen, quit |
 | Menu | Pause |
+| Down (title screen) | Timing calibration |
+| Left / Right (title screen) | Fine-tune timing by 10 ms |
 | Game controller A / B / Start | Same as Select / Back / Menu |
 
 ## Rules
@@ -18,6 +20,15 @@ The game itself is `app/src/main/assets/index.html`. The rest of this folder is 
 - A clean swish through the hoop scores 2 points. If the ball touches the rim, it scores 1.
 - You have 3 balls. A miss costs a ball, and every 5th level gives one back.
 - Every level is checked when it is generated, so it can always be beaten. From level 3 you also get pegs, from level 4 moving hoops, and from level 6 pink bumpers.
+
+## Timing
+
+TVs and Bluetooth remotes add delay between pressing a button and seeing the result. To make up for it, the game:
+
+1. Measures how long each button press took to reach the game, and rewinds the swing to the moment you actually pressed.
+2. Adds your TV and remote delay, which you measure once with the calibration screen (press Down on the title screen). The game saves it.
+
+Turning on your TV's **Game mode** also helps.
 
 ## Build the APK (one time, about 10 minutes)
 

@@ -125,21 +125,31 @@ var sfx={
 /* ---------- game state ---------- */
 var state='title',lv=null,ball=null,t=0,level=1,score=0,lives=3,best=0,after=0,result=0;
 var parts=[],floats=[],trail=[],netSway=0,stub=null,fade=0,hint=true,cutAt=null;
+var hist=[],pendingCut=0,calOffset=0,calSaved=false,cal=null,lastLag=0;
 try{best=parseInt(localStorage.getItem('dropshot-best')||'0',10)||0}catch(e){}
+try{var co=localStorage.getItem('dropshot-offset');if(co!==null){calOffset=parseInt(co,10)||0;calSaved=true}}catch(e){}
+function setOffset(v){calOffset=Math.max(-150,Math.min(400,Math.round(v)));calSaved=true;try{localStorage.setItem('dropshot-offset',String(calOffset))}catch(e){}}
 
 function startGame(){level=1;score=0;lives=3;hint=true;newLevel(true)}
 function newLevel(fresh){
   if(fresh){seed=(Math.random()*4294967296)>>>0;lv=genLevel(level);lv.seed=seed}
-  ball=newBall(lv);t=0;after=0;result=0;parts=[];trail=[];stub=null;netSway=0;fade=1;cutAt=null;
+  ball=newBall(lv);t=0;after=0;result=0;hist=[];pendingCut=0;parts=[];trail=[];stub=null;netSway=0;fade=1;cutAt=null;
   for(var i=0;i<lv.pegs.length;i++)lv.pegs[i].glow=0;
   state='play';
 }
-function cut(){
+// lagMs = how long ago the player actually pressed. Rewind the swing to that moment,
+// cut there, then fast-forward the falling ball back to the present.
+function cut(lagMs){
   if(ball.mode!=='hang')return;
+  if(lagMs<0){pendingCut=Math.max(1,Math.round(-lagMs/1000/DT));return}
+  var n=Math.min(hist.length,Math.round(lagMs/1000/DT)),tt=t;
+  if(n>0){var h=hist[hist.length-n];ball.th=h.th;ball.om=h.om;place(ball,lv);tt=h.t}
+  pendingCut=0;hist=[];
   cutBall(ball,lv);hint=false;sfx.snip();
   stub={len:lv.len*.42,th:ball.th,om:ball.om*.6};
   cutAt={x:lv.ax+lv.len*.45*Math.sin(ball.th),y:lv.ay+lv.len*.45*Math.cos(ball.th)};
   for(var i=0;i<10;i++)parts.push({x:cutAt.x,y:cutAt.y,vx:rr(-300,300),vy:rr(-300,100),l:.5,c:'#e8d6a8',s:5});
+  for(i=0;i<n&&!result;i++){onResult(step(ball,lv,tt,ev));tt+=DT}
 }
 function ev(kind,b,p){
   if(kind==='wall')sfx.wall();
@@ -150,10 +160,7 @@ function ev(kind,b,p){
 function addFloat(txt,x,y,col){floats.push({t:txt,x:x,y:y,l:1.3,c:col})}
 function confetti(x,y){var cols=[BALL,HOOP,'#fff',BUMP];for(var i=0;i<40;i++)parts.push({x:x,y:y,vx:rr(-700,700),vy:rr(-1100,-300),l:rr(.8,1.4),c:cols[i%4],s:rr(6,11)})}
 
-function update(){
-  if(state!=='play')return;
-  var r=step(ball,lv,t,ev);t+=DT;
-  if(ball.mode==='fall'){trail.push({x:ball.x,y:ball.y});if(trail.length>14)trail.shift()}
+function onResult(r){
   if(r===1&&!result){
     result=1;var pts=ball.rim?1:2;score+=pts;netSway=1;
     if(ball.rim){sfx.score();addFloat('NICE  +1',hoopX(lv,t),lv.hoop.y-70,'#fff')}
@@ -162,6 +169,16 @@ function update(){
     if(level%5===0&&lives<3){lives++;addFloat('+1 BALL',W/2,300,HOOP)}
   }
   if(r===-1&&!result){result=-1;sfx.miss();addFloat('MISS',Math.max(120,Math.min(W-120,ball.x)),H-120,BUMP)}
+}
+function update(){
+  if(state==='cal'){calStep();return}
+  if(state!=='play')return;
+  if(ball.mode==='hang'){
+    if(pendingCut>0&&--pendingCut===0){cut(0)}
+    else{hist.push({th:ball.th,om:ball.om,t:t});if(hist.length>60)hist.shift()}
+  }
+  onResult(step(ball,lv,t,ev));t+=DT;
+  if(ball.mode==='fall'){trail.push({x:ball.x,y:ball.y});if(trail.length>14)trail.shift()}
   if(result){
     after+=DT;
     if(after>(result===1?1.1:.9)){
@@ -179,38 +196,85 @@ function updateFx(dt){
   if(fade>0)fade-=dt*3;
 }
 
+/* ---------- timing calibration ---------- */
+// A ball swings over a line; the player presses SELECT each time it crosses.
+// The median gap between press and crossing is the TV + remote delay.
+var CAL_TAPS=8;
+function startCal(){
+  var l={ax:W/2,ay:170,len:470,th0:.75,pegs:[],hoop:{cx:-999,y:-999,w:0,amp:0,spd:0,ph:0}};
+  var b=newBall(l),tt=0,prev=b.th,cr=[];
+  for(var i=0;i<120*120;i++){step(b,l,tt,null);tt+=DT;if((prev<0)!==(b.th<0))cr.push(tt-DT+DT*prev/(prev-b.th));prev=b.th}
+  cal={lv:l,ball:newBall(l),t:0,cr:cr,taps:[],flash:0,done:false,result:0};
+  state='cal';
+}
+function calStep(){
+  var prev=cal.ball.th;step(cal.ball,cal.lv,cal.t,null);cal.t+=DT;
+  if((prev<0)!==(cal.ball.th<0))cal.flash=1;
+  if(cal.flash>0)cal.flash-=DT*4;
+  if(cal.t>110)startCal();
+}
+function calTap(lag){
+  if(cal.done){setOffset(cal.result);state='title';return}
+  var p=cal.t-lag/1000,bd=1e9;
+  for(var i=0;i<cal.cr.length;i++){var d=p-cal.cr[i];if(Math.abs(d)<Math.abs(bd))bd=d}
+  bd*=1000;
+  if(Math.abs(bd)>380)return;
+  cal.taps.push(bd);
+  if(cal.taps.length>=CAL_TAPS){
+    var a=cal.taps.slice().sort(function(x,y){return x-y});
+    var med=(a[3]+a[4])/2;
+    cal.result=Math.max(-150,Math.min(400,Math.round(med/5)*5));cal.done=true;
+  }
+}
+
 /* ---------- input ---------- */
-function select(){
-  audio();
+function clampLag(ms){return (ms>0&&ms<400)?ms:0}
+function select(lag){
+  lag=clampLag(lag);lastLag=lag;audio();
   if(state==='title'||state==='over')startGame();
   else if(state==='pause')state='play';
-  else if(state==='play'){if(!result)cut()}
+  else if(state==='play'){if(!result)cut(Math.min(450,lag+calOffset))}
+  else if(state==='cal')calTap(lag);
+}
+function dir(k){
+  if(state==='title'||state==='over'){
+    if(k==='down'){audio();startCal();return true}
+    if(k==='left'||k==='right'){setOffset(calOffset+(k==='left'?-10:10));return true}
+  }
+  if(state==='cal'&&cal.done&&(k==='left'||k==='right')){cal.result=Math.max(-150,Math.min(400,cal.result+(k==='left'?-10:10)));return true}
+  return false;
 }
 function back(){ // returns true if consumed; false lets the TV app exit
+  if(state==='cal'){state='title';return true}
   if(state==='play'){state='pause';return true}
   if(state==='over'){state='title';return true}
   return false;
 }
-window.fireRemote=function(k){
-  if(k==='select'||k==='playpause'){select();return true}
+// Called by the TV app. evWall = wall-clock ms when Android received the button press.
+window.fireRemote=function(k,evWall){
+  var lag=evWall?Date.now()-evWall:0;
+  if(k==='select'||k==='playpause'){select(lag);return true}
+  if(k==='up'||k==='down'||k==='left'||k==='right')return dir(k);
   if(k==='back')return back();
   if(k==='menu'){if(state==='play'){state='pause';return true}return false}
   return false;
 };
 document.addEventListener('keydown',function(e){
   var k=e.keyCode;
-  if(k===13||k===32||k===23||k===179||k===85){e.preventDefault();if(!e.repeat)select()}
+  var lag=performance.now()-e.timeStamp;
+  if(k===13||k===32||k===23||k===179||k===85){e.preventDefault();if(!e.repeat)select(lag)}
+  else if(k>=37&&k<=40){e.preventDefault();if(!e.repeat)dir(['left','up','right','down'][k-37])}
   else if(k===27||k===8||k===4){e.preventDefault();if(!back()&&state==='title'){}}
   else if(k===80){if(state==='play')state='pause';else if(state==='pause')state='play'}
 });
-cv.addEventListener('pointerdown',function(e){e.preventDefault();select()});
+cv.addEventListener('pointerdown',function(e){e.preventDefault();select(performance.now()-e.timeStamp)});
 document.addEventListener('visibilitychange',function(){if(document.hidden&&state==='play')state='pause'});
 var padPrev=[];
 function pollPads(){
   if(window.DropShotApp||!navigator.getGamepads)return; // the TV app forwards controller buttons itself
   var ps=navigator.getGamepads();
   for(var i=0;i<ps.length;i++){var p=ps[i];if(!p)continue;var pr=padPrev[i]||[];
-    for(var b=0;b<p.buttons.length;b++){var d=p.buttons[b].pressed;if(d&&!pr[b]){if(b===0)select();else if(b===1)back();else if(b===9)window.fireRemote('menu')}pr[b]=d}
+    for(var b=0;b<p.buttons.length;b++){var d=p.buttons[b].pressed;if(d&&!pr[b]){if(b===0)select(0);else if(b===1)back();else if(b===9)window.fireRemote('menu')}pr[b]=d}
     padPrev[i]=pr}
 }
 
@@ -236,15 +300,20 @@ function txt(s,x,y,size,col,align,alpha){
   cx.lineWidth=Math.max(4,size/7);cx.strokeStyle='rgba(6,20,45,.9)';cx.lineJoin='round';cx.strokeText(s,x,y);
   cx.fillStyle=col;cx.fillText(s,x,y);cx.globalAlpha=1;
 }
-function drawBall(x,y,spin,r){
-  r=r||R;cx.save();cx.translate(x,y);
-  cx.fillStyle='rgba(0,0,0,.25)';cx.beginPath();cx.ellipse(6,8,r,r,0,0,7);cx.fill();
-  var gr=cx.createRadialGradient(-r*.35,-r*.4,r*.1,0,0,r);gr.addColorStop(0,'#f4ff9a');gr.addColorStop(.6,BALL);gr.addColorStop(1,'#9fb81a');
-  cx.fillStyle=gr;cx.beginPath();cx.arc(0,0,r,0,7);cx.fill();
-  cx.rotate(spin);cx.strokeStyle='rgba(255,255,255,.95)';cx.lineWidth=r*.16;
-  cx.beginPath();cx.arc(-r*1.25,0,r*.95,-.75,.75);cx.stroke();
-  cx.beginPath();cx.arc(r*1.25,0,r*.95,Math.PI-.75,Math.PI+.75);cx.stroke();
-  cx.restore();
+var ballSpr=document.createElement('canvas');ballSpr.width=ballSpr.height=72;
+(function(){
+  var g=ballSpr.getContext('2d'),r=R;g.translate(36,36);
+  var gr=g.createRadialGradient(-r*.35,-r*.4,r*.1,0,0,r);gr.addColorStop(0,'#f4ff9a');gr.addColorStop(.6,BALL);gr.addColorStop(1,'#9fb81a');
+  g.fillStyle=gr;g.beginPath();g.arc(0,0,r,0,7);g.fill();
+  g.save();g.beginPath();g.arc(0,0,r,0,7);g.clip();
+  g.strokeStyle='rgba(255,255,255,.95)';g.lineWidth=r*.16;
+  g.beginPath();g.arc(-r*1.25,0,r*.95,-.75,.75);g.stroke();
+  g.beginPath();g.arc(r*1.25,0,r*.95,Math.PI-.75,Math.PI+.75);g.stroke();g.restore();
+})();
+function drawBall(x,y,spin,r){ // pre-drawn sprite: much cheaper on a Fire TV than gradients every frame
+  r=r||R;var s=r/R;
+  cx.fillStyle='rgba(0,0,0,.25)';cx.beginPath();cx.arc(x+6*s,y+8*s,r,0,7);cx.fill();
+  cx.save();cx.translate(x,y);cx.rotate(spin);cx.drawImage(ballSpr,-36*s,-36*s,72*s,72*s);cx.restore();
 }
 function drawHoopBack(hx,hy,w){
   cx.strokeStyle='#b8461a';cx.lineWidth=8;cx.beginPath();cx.ellipse(hx,hy,w/2,16,0,Math.PI,0);cx.stroke();
@@ -337,7 +406,27 @@ function drawTitle(){
   remoteIcon(W/2-330,720);
   txt('SELECT',W/2-330,830,36,'rgba(255,255,255,.85)');
   txt('Press SELECT to play',W/2+90,720,64,'#fff','center',.6+.4*Math.sin(now*4));
-  if(best)txt('BEST  '+best,W/2,940,44,'rgba(255,255,255,.75)');
+  if(best)txt('BEST  '+best,W/2,900,44,'rgba(255,255,255,.75)');
+  txt('Timing '+(calOffset>0?'+':'')+calOffset+' ms     DOWN  calibrate     LEFT / RIGHT  fine-tune',W/2,990,36,calSaved?'rgba(255,255,255,.7)':BALL,'center',calSaved?1:.6+.4*Math.sin(now*4));
+}
+function drawCal(){
+  cx.drawImage(bgc,0,0);panel(.35);
+  var l=cal.lv,b=cal.ball,by=l.ay+l.len;
+  cx.fillStyle='rgba(217,242,58,'+(0.35+0.65*Math.max(0,cal.flash))+')';
+  cx.fillRect(W/2-5,by-110,10,220);
+  drawRope(l.ax,l.ay,b.x,b.y);drawAnchor(l.ax,l.ay);drawBall(b.x,b.y,b.th);
+  txt('Timing calibration',W/2,70+40,70,BALL);
+  if(!cal.done){
+    txt('Press SELECT each time the ball crosses the yellow line',W/2,830,50,'#fff');
+    for(var i=0;i<CAL_TAPS;i++){cx.fillStyle=i<cal.taps.length?BALL:'rgba(255,255,255,.25)';cx.beginPath();cx.arc(W/2+(i-(CAL_TAPS-1)/2)*60,920,16,0,7);cx.fill()}
+    txt('BACK  cancel',W/2,1000,36,'rgba(255,255,255,.7)');
+  }else{
+    panel(.55);
+    txt('Your TV and remote delay',W/2,380,64,'#fff');
+    txt(cal.result+' ms',W/2,500,130,BALL);
+    txt('SELECT  save      LEFT / RIGHT  adjust      BACK  cancel',W/2,680,44,'#fff');
+    txt('Tip: turning on your TV\'s Game mode makes the game feel faster.',W/2,780,38,'rgba(255,255,255,.75)');
+  }
 }
 function drawPause(){
   drawWorld();panel(.7);
@@ -357,17 +446,21 @@ function drawOver(){
 /* ---------- loop ---------- */
 var last=0,acc=0,now=0;
 function frame(ts){
-  var dt=Math.min(.05,last?(ts-last)/1000:0);last=ts;now+=dt;
+  var dt=Math.min(.1,last?(ts-last)/1000:0);last=ts;now+=dt;
   pollPads();
-  if(state==='play'){acc+=dt;while(acc>=DT){update();acc-=DT}}else acc=0;
+  if(!frozen&&(state==='play'||state==='cal')){acc+=dt;while(acc>=DT){update();acc-=DT}}else acc=0;
   if(state!=='title')updateFx(dt);
   if(state==='title')drawTitle();
   else if(state==='play')drawWorld();
   else if(state==='pause')drawPause();
+  else if(state==='cal')drawCal();
   else drawOver();
   requestAnimationFrame(frame);
 }
-window.__dropshot={genLevel:genLevel,solve:solve,step:step,newBall:newBall,cutBall:cutBall,setSeed:function(s){seed=s}};
+var frozen=false;
+window.__dropshot={genLevel:genLevel,solve:solve,step:step,newBall:newBall,cutBall:cutBall,setSeed:function(s){seed=s},
+  test:{freeze:function(){frozen=true},update:update,cut:cut,startGame:startGame,startCal:startCal,calTap:calTap,select:select,
+    get:function(){return {state:state,ball:ball,lv:lv,t:t,cal:cal,calOffset:calOffset,result:result}}}};
 cv.focus();
 requestAnimationFrame(frame);
 })();
